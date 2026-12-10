@@ -93,10 +93,6 @@ function generateChallengeToken() {
   return crypto.randomBytes(32).toString("hex");
 }
 
-function isSuperAdmin(user) {
-  return user.role === "Super Admin";
-}
-
 function getUserResponse(user) {
   return {
     id: user._id,
@@ -427,8 +423,7 @@ const signup = asyncHandler(async function (req, res, next) {
 // LOGIN
 // POST /api/auth/login
 //
-// Super Admin: Direct login
-// All other approved roles: Email OTP required
+// ALL approved roles, including Super Admin, require OTP.
 // --------------------------------------------------
 
 const login = asyncHandler(async function (req, res, next) {
@@ -474,21 +469,7 @@ const login = asyncHandler(async function (req, res, next) {
     );
   }
 
-  // Super Admin is excluded from 2FA.
-  if (isSuperAdmin(user)) {
-    const token = tokenService.signAuthToken(user._id);
-
-    return res.status(statusCodes.OK).json({
-      success: true,
-      requiresTwoFactor: false,
-      message: "Login successful",
-      token,
-      expiresIn: process.env.JWT_EXPIRES_IN || "12h",
-      user: getUserResponse(user),
-    });
-  }
-
-  // Every other role must verify a fresh OTP.
+  // Every approved user, including Super Admin, must verify OTP.
   try {
     const challenge = await createLoginChallenge(user);
 
@@ -516,12 +497,6 @@ const login = asyncHandler(async function (req, res, next) {
 // --------------------------------------------------
 // VERIFY LOGIN OTP
 // POST /api/auth/verify-login-otp
-//
-// Body:
-// {
-//   "challengeToken": "...",
-//   "otp": "123456"
-// }
 // --------------------------------------------------
 
 const verifyLoginOtp = asyncHandler(async function (req, res, next) {
@@ -587,8 +562,7 @@ const verifyLoginOtp = asyncHandler(async function (req, res, next) {
     );
   }
 
-  // Atomically consume the challenge.
-  // This prevents the same OTP session from being reused.
+  // Atomically consume the challenge to prevent OTP reuse.
   const consumedChallenge = await LoginChallenge.findOneAndDelete({
     _id: challenge._id,
     challengeTokenHash: hashToken(challengeToken),
@@ -606,6 +580,7 @@ const verifyLoginOtp = asyncHandler(async function (req, res, next) {
   }
 
   // Recheck account status immediately before issuing JWT.
+  // Applies to every role, including Super Admin.
   const user = await User.findById(challenge.user).select(
     "name email status role department sex profileImage"
   );
@@ -619,16 +594,7 @@ const verifyLoginOtp = asyncHandler(async function (req, res, next) {
     );
   }
 
-  // Defensive check: Super Admin must not use the OTP flow.
-  if (isSuperAdmin(user)) {
-    return next(
-      httpError(
-        statusCodes.BAD_REQUEST,
-        "Super Admin accounts do not use OTP verification"
-      )
-    );
-  }
-
+  // JWT is generated only after successful OTP verification.
   const token = tokenService.signAuthToken(user._id);
 
   return res.status(statusCodes.OK).json({
@@ -643,11 +609,6 @@ const verifyLoginOtp = asyncHandler(async function (req, res, next) {
 // --------------------------------------------------
 // RESEND LOGIN OTP
 // POST /api/auth/resend-login-otp
-//
-// Body:
-// {
-//   "challengeToken": "..."
-// }
 // --------------------------------------------------
 
 const resendLoginOtp = asyncHandler(async function (req, res, next) {
@@ -699,7 +660,7 @@ const resendLoginOtp = asyncHandler(async function (req, res, next) {
     "name email status role"
   );
 
-  if (!validateActiveUser(user) || isSuperAdmin(user)) {
+  if (!validateActiveUser(user)) {
     await LoginChallenge.deleteOne({ _id: challenge._id });
 
     return next(
@@ -790,7 +751,6 @@ const resendLoginOtp = asyncHandler(async function (req, res, next) {
 
 // --------------------------------------------------
 // FORGOT PASSWORD
-// Existing functionality preserved
 // --------------------------------------------------
 
 const forgotPassword = asyncHandler(async function (req, res, next) {
@@ -886,7 +846,6 @@ const forgotPassword = asyncHandler(async function (req, res, next) {
 
 // --------------------------------------------------
 // RESET PASSWORD
-// Existing functionality preserved
 // --------------------------------------------------
 
 const resetPassword = asyncHandler(async function (req, res, next) {
